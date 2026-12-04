@@ -7,3 +7,17 @@ Early-stage, testnet-only prototype for a policy-guarded DeFi agent for ETHGloba
 Requires Node.js 22 and pnpm 12. Run `pnpm install --frozen-lockfile` and `pnpm test`. Policy limits use bigint micro-USD. The pure guard alone cannot authorize or safely execute a transaction; input provenance, atomic reservation, transaction verification, audit, and reconciliation remain to be built.
 
 See [review workflow](docs/review-workflow.md) for coordinated Codex and Antigravity reviews. External evidence and partner requirements remain to be verified before submission.
+
+## Budget ledger prototype
+
+The Upstash ledger keeps three kinds of state per treasury: confirmed spend in a caller-supplied UTC calendar day (expiring daily keys), **unresolved holds that count regardless of age** (`pending`, no expiry), and a latch. A budget check is `confirmed(day) + pending + amount <= limit`. A hold leaves `pending` only through `confirm` (verified receipt, actual spend including fees; an overrun is recorded in full and latches) or `release` (verified definitive non-send only). An indeterminate outcome calls neither, so its hold keeps counting and the intent stays latched. Contradicting settlements latch the treasury. Confirmed spend rolls off with the day; this is a fixed window, not a rolling 24 hours.
+
+A successful reservation is only a recorded hold and does not authorize signing. Approval authenticity, receipt verification, store-authoritative time and signer fencing are not implemented, and this prototype must not be connected to a signer. Behavior on real Upstash and persistence are unverified.
+
+## Local pipeline (evaluate → approve → reserve → pre-sign gate)
+
+`proposeIntent` binds the intent to a v2 fingerprint (adds notional and slippage), checks policy epoch, network allowlist and expiry, runs `evaluate`, then either escalates or reserves. `approveIntent` accepts an `Approval` bound to that exact fingerprint (authenticity is delegated to an injected `ApprovalVerifier`). `assertSignable` is an experimental pre-sign check, not signing authorization: it needs the intent rebuilt from decoded calldata, re-evaluates against the *current* policy and quote age, requires a live `RESERVED` hold with an identical fingerprint, an unlatched treasury and, above the autonomous limit, a fresh approval. Time comes from the caller's clock; store-authoritative time, real approver signatures and signer fencing remain open. Its ledger reads are separate and can race with changes to the policy, budget or settlement. An atomic one-shot claim is implemented below; signer fencing and signer integration remain open.
+
+`claimForSigning` runs the pre-sign checks and then `ledger.claimSign`, an atomic one-shot `RESERVED → SIGNING` transition (Lua on Redis). Exactly one executor wins; retries, even by the same claimant, are refused. The claim never expires: a crashed signer leaves the hold counting in `SIGNING` until `confirm` (verified receipt) or `release` (verified definitive non-send). If the claim call throws, the state is unknown — do not sign, reconcile manually.
+
+A claim prevents multiple claim records for the same intent, but does not revoke already signed bytes or prevent another service from releasing or settling a hold after a claim. It is not a substitute for an authenticated, fenced signer and verified settlement evidence.

@@ -8,6 +8,11 @@ export interface Policy {
   maxSlippageBps: number;
   priceMaxAgeSec: number;
   allowedProtocols: readonly ProtocolId[];
+  /** Bound into every fingerprint; a change invalidates reservations at signing time. */
+  policyVersion: string;
+  allowedNetworks: readonly string[];
+  maxIntentTtlSec: number;
+  approvalMaxAgeSec: number;
 }
 export interface Intent {
   id: string;
@@ -17,7 +22,7 @@ export interface Intent {
   isDataPurchase: boolean;
 }
 export type Decision = 'AUTONOMOUS_EXECUTE' | 'ESCALATE_HUMAN_APPROVAL' | 'FAIL_CLOSED_REJECT';
-export type RejectionReasonCode = 'NONE' | 'ENS_UNAVAILABLE_OR_INVALID' | 'INVALID_INPUT' | 'PRICE_STALE' | 'DUPLICATE_OR_LATCHED_INTENT' | 'PROTOCOL_NOT_ALLOWLISTED' | 'SLIPPAGE_EXCEEDS_POLICY' | 'X402_TERMS_VIOLATION' | 'EXCEEDS_HARD_CEILING' | 'EXCEEDS_DAILY_BUDGET' | 'NO_ROUTE' | 'LOCK_HELD' | 'ENS_EPOCH_CHANGED' | 'CALLDATA_MISMATCH';
+export type RejectionReasonCode = 'NONE' | 'ENS_UNAVAILABLE_OR_INVALID' | 'INVALID_INPUT' | 'PRICE_STALE' | 'DUPLICATE_OR_LATCHED_INTENT' | 'PROTOCOL_NOT_ALLOWLISTED' | 'SLIPPAGE_EXCEEDS_POLICY' | 'X402_TERMS_VIOLATION' | 'EXCEEDS_HARD_CEILING' | 'EXCEEDS_DAILY_BUDGET' | 'NO_ROUTE' | 'LOCK_HELD' | 'ENS_EPOCH_CHANGED' | 'CALLDATA_MISMATCH' | 'NETWORK_NOT_ALLOWLISTED' | 'INTENT_EXPIRED' | 'APPROVAL_INVALID';
 export interface Verdict { decision: Decision; reason: RejectionReasonCode; remainingMicroUsd: bigint }
 const protocols = new Set<string>(['uniswap-trading-api','bonzo-testnet','saucerswap-v2','hedera-x402-feed']);
 
@@ -32,8 +37,14 @@ export function parsePolicy(records: Record<string, string | undefined>): Policy
   const slip = get('maxSlippageBps');
   const age = get('priceMaxAgeSec');
   const names = get('allowedProtocols')?.split(',').map(x => x.trim());
+  const policyVersion = get('policyVersion');
+  const networks = get('allowedNetworks')?.split(',').map(x => x.trim());
+  const ttl = get('maxIntentTtlSec');
+  const approvalAge = get('approvalMaxAgeSec');
+  const boundedInt = (v: string | undefined, max: number) => !!v && /^[1-9][0-9]{0,5}$/.test(v) && Number(v) <= max;
+  if (!policyVersion || !/^[A-Za-z0-9._-]{1,64}$/.test(policyVersion) || !networks?.length || networks.some(x => !/^[a-z0-9-]{3,8}:[A-Za-z0-9-]{1,32}$/.test(x)) || new Set(networks).size !== networks.length || !boundedInt(ttl, 3600) || !boundedInt(approvalAge, 3600)) return null;
   if (get('killSwitch') !== 'false' || maxTradeMicroUsd === null || approvalCeilingMicroUsd === null || dailyBudgetMicroUsd === null || maxX402FeeMicroUsd === null || approvalCeilingMicroUsd < maxTradeMicroUsd || !slip || !/^[1-9][0-9]*$/.test(slip) || Number(slip) > 500 || !age || !/^[1-9][0-9]*$/.test(age) || Number(age) < 5 || Number(age) > 300 || !names?.length || names.some(x => !protocols.has(x)) || new Set(names).size !== names.length) return null;
-  return {killSwitch:false,maxTradeMicroUsd,approvalCeilingMicroUsd,dailyBudgetMicroUsd,maxX402FeeMicroUsd,maxSlippageBps:Number(slip),priceMaxAgeSec:Number(age),allowedProtocols:names as ProtocolId[]};
+  return {killSwitch:false,maxTradeMicroUsd,approvalCeilingMicroUsd,dailyBudgetMicroUsd,maxX402FeeMicroUsd,maxSlippageBps:Number(slip),priceMaxAgeSec:Number(age),allowedProtocols:names as ProtocolId[],policyVersion,allowedNetworks:networks,maxIntentTtlSec:Number(ttl),approvalMaxAgeSec:Number(approvalAge)};
 }
 
 /** Pure evaluation; caller must reserve budget atomically before execution. */
@@ -78,3 +89,6 @@ export function transition(from: State, to: State, ctx: TransitionContext = {}):
   if (!valid) throw new Error(`Invalid transition: ${from} -> ${to}`);
   return to;
 }
+export * from './ledger.js';
+export * from './fingerprint.js';
+export * from './pipeline.js';

@@ -1,11 +1,11 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {parsePolicy,evaluate,transition} from '@aegis/core';
-const records = {'aegis.policy.killSwitch':'false','aegis.policy.maxTradeMicroUsd':'25000000','aegis.policy.approvalCeilingMicroUsd':'200000000','aegis.policy.dailyBudgetMicroUsd':'150000000','aegis.policy.maxX402FeeMicroUsd':'100000','aegis.policy.maxSlippageBps':'100','aegis.policy.priceMaxAgeSec':'60','aegis.policy.allowedProtocols':'bonzo-testnet,hedera-x402-feed'};
+const records = {'aegis.policy.killSwitch':'false','aegis.policy.maxTradeMicroUsd':'25000000','aegis.policy.approvalCeilingMicroUsd':'200000000','aegis.policy.dailyBudgetMicroUsd':'150000000','aegis.policy.maxX402FeeMicroUsd':'100000','aegis.policy.maxSlippageBps':'100','aegis.policy.priceMaxAgeSec':'60','aegis.policy.allowedProtocols':'bonzo-testnet,hedera-x402-feed','aegis.policy.policyVersion':'v1','aegis.policy.allowedNetworks':'hedera:testnet,eip155:11155111','aegis.policy.maxIntentTtlSec':'300','aegis.policy.approvalMaxAgeSec':'900'};
 const p = parsePolicy(records);
 const intent = {id:'1',protocol:'bonzo-testnet',notionalMicroUsd:25000000n,slippageBps:100,isDataPurchase:false};
 test('policy parses exact valid records',()=>assert.ok(p));
-for (const [key,value] of [['killSwitch','true'],['killSwitch',''],['maxTradeMicroUsd','0'],['maxTradeMicroUsd','1.2'],['approvalCeilingMicroUsd','1'],['maxSlippageBps','501'],['priceMaxAgeSec','301'],['allowedProtocols','*'],['allowedProtocols','bonzo-testnet,bonzo-testnet']]) test(`invalid ${key}=${value} fails closed`,()=>assert.equal(parsePolicy({...records,[`aegis.policy.${key}`]:value}),null));
+for (const [key,value] of [['killSwitch','true'],['killSwitch',''],['maxTradeMicroUsd','0'],['maxTradeMicroUsd','1.2'],['approvalCeilingMicroUsd','1'],['maxSlippageBps','501'],['priceMaxAgeSec','301'],['allowedProtocols','*'],['allowedProtocols','bonzo-testnet,bonzo-testnet'],['policyVersion','v 1'],['allowedNetworks','hedera'],['allowedNetworks','hedera:testnet,hedera:testnet'],['maxIntentTtlSec','3601'],['approvalMaxAgeSec','0']]) test(`invalid ${key}=${value} fails closed`,()=>assert.equal(parsePolicy({...records,[`aegis.policy.${key}`]:value}),null));
 test('each missing record fails closed',()=>{for(const key of Object.keys(records)){const copy={...records};delete copy[key];assert.equal(parsePolicy(copy),null,key)}});
 test('autonomous threshold inclusive',()=>assert.equal(evaluate(p,intent,0n,60,false).decision,'AUTONOMOUS_EXECUTE'));
 test('above autonomous threshold requires approval',()=>assert.equal(evaluate(p,{...intent,notionalMicroUsd:25000001n},0n,0,false).decision,'ESCALATE_HUMAN_APPROVAL'));

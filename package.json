@@ -3,10 +3,13 @@
   "private": true,
   "packageManager": "pnpm@12.3.4",
   "scripts": {
-    "build": "pnpm --filter @aegis/core build",
-    "test": "pnpm build && node --test packages/core/test/*.test.mjs"
+    "build": "pnpm -r build",
+    "test": "pnpm build && node --test packages/core/test/*.test.mjs packages/ledger-upstash/test/*.test.mjs",
+    "test:redis": "pnpm build && node packages/ledger-upstash/test/run-redis-integration.mjs",
+    "smoke:upstash": "pnpm build && node --env-file=.env packages/ledger-upstash/test/smoke-upstash.mjs"
   },
   "devDependencies": {
+    "@upstash/redis": "^1.41.1",
     "typescript": "5.9.3"
   },
   "type": "module"

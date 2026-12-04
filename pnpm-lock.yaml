@@ -109,19 +109,40 @@ importers:
 
   .:
     devDependencies:
+      '@upstash/redis':
+        specifier: ^1.41.1
+        version: 1.41.1
       typescript:
         specifier: 5.9.3
         version: 5.9.3
 
   packages/core: {}
 
+  packages/ledger-upstash:
+    dependencies:
+      '@aegis/core':
+        specifier: workspace:*
+        version: link:../core
+
 packages:
+
+  '@upstash/redis@1.41.1':
+    resolution: {integrity: sha512-HT5ixMRbylOM058GETYbh1DKV0Q5qL5bRf7YpOzpp3VR2YZNoYqsWznPvFWNFQEBTPcGANWoCDvA1+M2f6ub4w==}
 
   typescript@5.9.3:
     resolution: {integrity: sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==}
     engines: {node: '>=14.17'}
     hasBin: true
 
+  uncrypto@0.1.3:
+    resolution: {integrity: sha512-Ql87qFHB3s/De2ClA9e0gsnS6zXG27SkTiSJwjCc9MebbfapQfuPzumMIUMi38ezPZVNFcHI9sUIepeQfw8J8Q==}
+
 snapshots:
 
+  '@upstash/redis@1.41.1':
+    dependencies:
+      uncrypto: 0.1.3
+
   typescript@5.9.3: {}
+
+  uncrypto@0.1.3: {}
