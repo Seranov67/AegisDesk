@@ -6,13 +6,11 @@ Early-stage, testnet-only prototype for a policy-guarded DeFi agent for ETHGloba
 
 Requires Node.js 22 and pnpm 12. Run `pnpm install --frozen-lockfile` and `pnpm test`. Policy limits use bigint micro-USD. The pure guard alone cannot authorize or safely execute a transaction; trusted input provenance, transaction verification, audit, and reconciliation remain to be built.
 
-See [review workflow](docs/review-workflow.md) for coordinated Codex and Antigravity reviews. External evidence and partner requirements remain to be verified before submission.
-
 ## Budget ledger prototype
 
 The Upstash ledger keeps three kinds of state per treasury: confirmed spend in a caller-supplied UTC calendar day (expiring daily keys), **unresolved holds that count regardless of age** (`pending`, no expiry), and a latch. A budget check is `confirmed(day) + pending + amount <= limit`. A hold leaves `pending` only through `confirm` (verified receipt, actual spend including fees; an overrun is recorded in full and latches) or `release` (verified definitive non-send only). An indeterminate outcome calls neither, so its hold keeps counting and the intent stays latched. Contradicting settlements latch the treasury. Confirmed spend rolls off with the day; this is a fixed window, not a rolling 24 hours.
 
-A successful reservation is only a recorded hold and does not authorize signing. Approval authenticity, receipt verification, store-authoritative time and signer fencing are not implemented, and this prototype must not be connected to a signer. A real Upstash smoke test passed; failover, persistence and failure recovery remain unverified.
+A successful reservation is only a recorded hold and does not authorize signing. Approval authenticity, receipt verification, store-authoritative time and signer fencing are not implemented, and this prototype must not be connected to a signer. A real Upstash smoke test passed; failover, persistence and failure recovery remain unverified. See the [reconciliation outline](docs/reconciliation.md) for unresolved signing claims.
 
 ## Local pipeline (evaluate → approve → reserve → pre-sign gate)
 
