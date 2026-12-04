@@ -21,3 +21,7 @@ A successful reservation is only a recorded hold and does not authorize signing.
 `claimForSigning` runs the pre-sign checks and then `ledger.claimSign`, an atomic one-shot `RESERVED → SIGNING` transition (Lua on Redis). Exactly one executor wins; retries, even by the same claimant, are refused. The claim never expires: a crashed signer leaves the hold counting in `SIGNING` until `confirm` (verified receipt) or `release` (verified definitive non-send). If the claim call throws, the state is unknown — do not sign, reconcile manually.
 
 A claim prevents multiple claim records for the same intent, but does not revoke already signed bytes or prevent another service from releasing or settling a hold after a claim. It is not a substitute for an authenticated, fenced signer and verified settlement evidence.
+
+## ENS policy reader
+
+`@aegis/adapters-ens` reads the twelve required policy text records from Sepolia at a single block, checks the block hash before and after, and rejects missing records, chain mismatch or RPC errors. CCIP Read is disabled in this prototype, so names requiring offchain resolution fail closed. This snapshot does not authenticate an owner, pin a resolver epoch, or prevent a later policy change. It is not a signing authorization. A controlled ENS name and end-to-end record writes have not yet been tested.
