@@ -22,7 +22,7 @@ const protocols = new Set<string>(['uniswap-trading-api','bonzo-testnet','saucer
 
 /** Missing or malformed ENS records never fall back to permissive defaults. */
 export function parsePolicy(records: Record<string, string | undefined>): Policy | null {
-  const get = (key: string) => { const value = records?.[`aegis.policy.${key}`]; return typeof value === 'string' ? value : undefined; };
+  const get = (key: string) => { const fullKey = `aegis.policy.${key}`; const value = records && Object.hasOwn(records, fullKey) ? records[fullKey] : undefined; return typeof value === 'string' ? value : undefined; };
   const positive = (value: string | undefined): bigint | null => value && /^[1-9][0-9]{0,29}$/.test(value) ? BigInt(value) : null;
   const maxTradeMicroUsd = positive(get('maxTradeMicroUsd'));
   const approvalCeilingMicroUsd = positive(get('approvalCeilingMicroUsd'));
@@ -42,8 +42,8 @@ export function evaluate(policy: Policy | null, intent: Intent, committedAndRese
   if (!intent || typeof intent !== 'object' || typeof intent.id !== 'string' || !intent.id.trim() || typeof intent.protocol !== 'string' || !protocols.has(intent.protocol) || typeof intent.notionalMicroUsd !== 'bigint' || intent.notionalMicroUsd <= 0n || typeof committedAndReserved !== 'bigint' || committedAndReserved < 0n || !Number.isInteger(intent.slippageBps) || intent.slippageBps < 0 || typeof duplicate !== 'boolean') return reject('INVALID_INPUT');
   const remaining = committedAndReserved < policy.dailyBudgetMicroUsd ? policy.dailyBudgetMicroUsd - committedAndReserved : 0n;
   const rejectWithRemaining = (reason: string): Verdict => reject(reason, remaining);
-  if (!Number.isFinite(priceAgeSec) || priceAgeSec < 0 || priceAgeSec > policy.priceMaxAgeSec) return rejectWithRemaining('PRICE_STALE');
   if (typeof intent.isDataPurchase !== 'boolean' || intent.isDataPurchase !== (intent.protocol === 'hedera-x402-feed')) return rejectWithRemaining('INVALID_INPUT');
+  if (!Number.isFinite(priceAgeSec) || priceAgeSec < 0 || priceAgeSec > policy.priceMaxAgeSec) return rejectWithRemaining('PRICE_STALE');
   if (duplicate) return rejectWithRemaining('DUPLICATE_OR_LATCHED_INTENT');
   if (!policy.allowedProtocols.includes(intent.protocol)) return rejectWithRemaining('PROTOCOL_NOT_ALLOWLISTED');
   if (intent.slippageBps > policy.maxSlippageBps) return rejectWithRemaining('SLIPPAGE_EXCEEDS_POLICY');
@@ -56,6 +56,6 @@ export function evaluate(policy: Policy | null, intent: Intent, committedAndRese
 export type State = 'PROPOSED' | 'AWAITING_HUMAN' | 'RESERVED' | 'REJECTED' | 'EXECUTED' | 'EXECUTION_FAILED' | 'INDETERMINATE_LATCHED';
 const transitions: Record<State, readonly State[]> = {PROPOSED:['REJECTED','AWAITING_HUMAN','RESERVED'],AWAITING_HUMAN:['REJECTED','RESERVED'],RESERVED:['EXECUTED','EXECUTION_FAILED','INDETERMINATE_LATCHED'],REJECTED:[],EXECUTED:[],EXECUTION_FAILED:[],INDETERMINATE_LATCHED:[]};
 export function transition(from: State, to: State): State {
-  if (!transitions[from]?.includes(to)) throw new Error(`Invalid transition: ${from} -> ${to}`);
+  if (!Object.hasOwn(transitions, from) || !transitions[from].includes(to)) throw new Error(`Invalid transition: ${from} -> ${to}`);
   return to;
 }

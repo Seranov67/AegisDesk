@@ -33,3 +33,7 @@ test('non-string ENS records fail closed',()=>{for(const value of [null,3,{},[]]
 
 test('sparse protocol allowlist is invalid',()=>{const allowed=['bonzo-testnet'];allowed.length=2;assert.equal(evaluate({...p,allowedProtocols:allowed},intent,0n,0,false).decision,'FAIL_CLOSED_REJECT')});
 test('x402 mismatched flag is rejected even below the fee cap',()=>assert.equal(evaluate(p,{...intent,protocol:'hedera-x402-feed',isDataPurchase:false,notionalMicroUsd:1n},0n,0,false).reason,'INVALID_INPUT'));
+
+test('invalid state cannot access object prototype transitions',()=>{for(const value of ['toString','constructor','__proto__']) assert.throws(()=>transition(value,'RESERVED'),/^Error: Invalid transition:/)});
+test('malformed purchase is rejected even with stale price',()=>assert.equal(evaluate(p,{...intent,protocol:'hedera-x402-feed',isDataPurchase:false},0n,1000,false).reason,'INVALID_INPUT'));
+test('inherited ENS records are rejected',()=>assert.equal(parsePolicy(Object.create(records)),null));
