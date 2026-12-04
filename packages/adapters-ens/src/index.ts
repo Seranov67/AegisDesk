@@ -17,7 +17,7 @@ export interface EnsReader {
 }
 
 export type PolicyRead =
-  | { ok: true; name: string; blockNumber: bigint; blockHash: string; policy: Policy }
+  | { ok: true; name: string; blockNumber: bigint; blockHash: string; onchainPolicyVersion: string; policy: Policy }
   | { ok: false; reason: 'ENS_UNAVAILABLE_OR_INVALID' };
 
 /** Read every record at one Sepolia block. Offchain CCIP reads are disabled for this adapter. */
@@ -37,7 +37,10 @@ export function createEnsPolicyReader(client: EnsReader) {
       POLICY_KEYS.forEach((key, index) => { records[`aegis.policy.${key}`] = values[index] ?? undefined; });
       const policy = parsePolicy(records);
       if (!policy) throw new Error('Invalid policy');
-      return { ok: true, name, blockNumber, blockHash: before.hash, policy };
+      const canonical = JSON.stringify(['aegis-policy-v1', name, ...POLICY_KEYS.map((key, index) => [key, values[index]])]);
+      const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical));
+      const version = 'sha256-' + Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+      return { ok: true, name, blockNumber, blockHash: before.hash, onchainPolicyVersion: policy.policyVersion, policy: { ...policy, policyVersion: version } };
     } catch {
       return { ok: false, reason: 'ENS_UNAVAILABLE_OR_INVALID' };
     }

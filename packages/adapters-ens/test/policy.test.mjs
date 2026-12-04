@@ -16,7 +16,7 @@ test('reads live records again and changed policy changes guard verdict', async(
   const first=await read('aegis.eth'); assert.equal(first.ok,true);
   assert.equal(evaluate(first.policy,intent,0n,0,false).decision,'AUTONOMOUS_EXECUTE');
   records.maxTradeMicroUsd='10000000';
-  try {const second=await read('aegis.eth');assert.equal(second.ok,true);assert.equal(evaluate(second.policy,intent,0n,0,false).decision,'ESCALATE_HUMAN_APPROVAL');}
+  try {const second=await read('aegis.eth');assert.equal(second.ok,true);assert.notEqual(second.policy.policyVersion,first.policy.policyVersion);assert.equal(second.onchainPolicyVersion,first.onchainPolicyVersion);assert.equal(evaluate(second.policy,intent,0n,0,false).decision,'ESCALATE_HUMAN_APPROVAL');}
   finally {records.maxTradeMicroUsd='25000000'}
 });
 test('missing record, RPC failure, wrong chain and block reorg fail closed',async()=>{
