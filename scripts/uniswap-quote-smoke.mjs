@@ -22,11 +22,12 @@ for (const [label, tokenIn, tokenOut] of pairs) {
     const hasRoute = res.ok && typeof response?.routing === 'string' && response.routing.length > 0;
     if (hasRoute) successes++;
     else if (res.status !== 404) errors++;
-    console.log(`${label} HTTP ${res.status} route=${hasRoute ? 'yes' : 'no'}`);
+    const routing = hasRoute && /^[A-Z0-9_]{1,32}$/.test(response.routing) ? response.routing : '-';
+    console.log(`${label} HTTP ${res.status} route=${hasRoute ? 'yes' : 'no'} routing=${routing}`);
   } catch {
     errors++;
     console.log(`${label} request failed`);
   }
 }
-console.log(successes ? 'ROUTE_AVAILABLE' : errors ? 'INDETERMINATE' : 'NO_ROUTE');
+console.log(successes ? 'WRAP_QUOTE_AVAILABLE' : errors ? 'INDETERMINATE' : 'NO_ROUTE');
 process.exitCode = successes ? 0 : errors ? 2 : 1;
