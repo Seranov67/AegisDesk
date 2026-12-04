@@ -3,7 +3,7 @@
   "private": true,
   "packageManager": "pnpm@12.3.4",
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "pnpm --filter @aegis/core build",
     "test": "pnpm build && node --test packages/core/test/*.test.mjs"
   },
   "devDependencies": {

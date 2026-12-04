@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {parsePolicy,evaluate,transition} from '../../../dist/index.js';
+import {parsePolicy,evaluate,transition} from '@aegis/core';
 const records = {'aegis.policy.killSwitch':'false','aegis.policy.maxTradeMicroUsd':'25000000','aegis.policy.approvalCeilingMicroUsd':'200000000','aegis.policy.dailyBudgetMicroUsd':'150000000','aegis.policy.maxX402FeeMicroUsd':'100000','aegis.policy.maxSlippageBps':'100','aegis.policy.priceMaxAgeSec':'60','aegis.policy.allowedProtocols':'bonzo-testnet,hedera-x402-feed'};
 const p = parsePolicy(records);
 const intent = {id:'1',protocol:'bonzo-testnet',notionalMicroUsd:25000000n,slippageBps:100,isDataPurchase:false};
@@ -19,8 +19,8 @@ test('slippage fails closed',()=>assert.equal(evaluate(p,{...intent,slippageBps:
 test('x402 price cap enforced',()=>assert.equal(evaluate(p,{...intent,protocol:'hedera-x402-feed',isDataPurchase:true,notionalMicroUsd:100001n},0n,0,false).reason,'X402_TERMS_VIOLATION'));
 test('invalid input fails closed',()=>{for(const i of [{...intent,notionalMicroUsd:0n},{...intent,slippageBps:NaN},{...intent,slippageBps:-1}]) assert.equal(evaluate(p,i,0n,0,false).reason,'INVALID_INPUT');assert.equal(evaluate(p,intent,-1n,0,false).reason,'INVALID_INPUT')});
 test('missing policy fails closed',()=>assert.equal(evaluate(null,intent,0n,0,false).decision,'FAIL_CLOSED_REJECT'));
-test('valid state path',()=>{assert.equal(transition('PROPOSED','RESERVED'),'RESERVED');assert.equal(transition('RESERVED','EXECUTED'),'EXECUTED')});
-test('uncertain execution remains latched',()=>{assert.equal(transition('RESERVED','INDETERMINATE_LATCHED'),'INDETERMINATE_LATCHED');for(const state of ['RESERVED','EXECUTED','EXECUTION_FAILED']) assert.throws(()=>transition('INDETERMINATE_LATCHED',state))});
+test('valid state path',()=>{assert.equal(transition('PROPOSED','RESERVED',{verdict:'AUTONOMOUS_EXECUTE'}),'RESERVED');assert.equal(transition('SUBMITTED','EXECUTED',{evidence:{kind:'RECEIPT_SUCCESS',ref:'tx'}}),'EXECUTED')});
+test('uncertain execution remains latched',()=>{assert.equal(transition('SIGNED','INDETERMINATE_LATCHED'),'INDETERMINATE_LATCHED');for(const state of ['RESERVED','EXECUTED','EXECUTION_FAILED']) assert.throws(()=>transition('INDETERMINATE_LATCHED',state))});
 test('approval cannot skip reservation',()=>assert.throws(()=>transition('AWAITING_HUMAN','EXECUTED')));
 
 test('x402 flag cannot bypass the fee limit',()=>{for(const flag of [false,undefined,null,0,'false']) assert.equal(evaluate(p,{...intent,protocol:'hedera-x402-feed',isDataPurchase:flag,notionalMicroUsd:100001n},0n,0,false).decision,'FAIL_CLOSED_REJECT')});
@@ -39,3 +39,14 @@ test('malformed purchase is rejected even with stale price',()=>assert.equal(eva
 test('inherited ENS records are rejected',()=>assert.equal(parsePolicy(Object.create(records)),null));
 
 test('state transitions reject non-string state values',()=>{assert.throws(()=>transition(['PROPOSED'],'RESERVED'));assert.throws(()=>transition('PROPOSED',['RESERVED']));assert.throws(()=>transition(Object.create(null),'RESERVED'),/states must be strings/);assert.throws(()=>transition('PROPOSED',Symbol()),/states must be strings/)});
+
+test('numeric ENS values reject leading spaces and plus signs',()=>{
+  assert.equal(parsePolicy({...records,'aegis.policy.maxSlippageBps':' 100'}),null);
+  assert.equal(parsePolicy({...records,'aegis.policy.priceMaxAgeSec':'+5'}),null);
+});
+test('allowlist permits whitespace around known protocol names',()=>{
+  assert.deepEqual(parsePolicy({...records,'aegis.policy.allowedProtocols':'bonzo-testnet , hedera-x402-feed'})?.allowedProtocols,['bonzo-testnet','hedera-x402-feed']);
+});
+
+test('escalation cannot bypass approval',()=>{assert.throws(()=>transition('PROPOSED','RESERVED',{verdict:'ESCALATE_HUMAN_APPROVAL'}));assert.throws(()=>transition('AWAITING_HUMAN','RESERVED'));assert.equal(transition('AWAITING_HUMAN','RESERVED',{approved:true}),'RESERVED')});
+test('terminal execution requires matching evidence',()=>{assert.throws(()=>transition('RESERVED','EXECUTION_FAILED'));assert.throws(()=>transition('SUBMITTED','EXECUTION_FAILED',{evidence:{kind:'RECEIPT_REVERT',ref:''}}));assert.equal(transition('SUBMITTED','EXECUTION_FAILED',{evidence:{kind:'RECEIPT_REVERT',ref:'tx'}}),'EXECUTION_FAILED');assert.throws(()=>transition('SUBMITTED','EXECUTED',{evidence:{kind:'RECEIPT_REVERT',ref:'tx'}}))});

@@ -17,7 +17,8 @@ export interface Intent {
   isDataPurchase: boolean;
 }
 export type Decision = 'AUTONOMOUS_EXECUTE' | 'ESCALATE_HUMAN_APPROVAL' | 'FAIL_CLOSED_REJECT';
-export interface Verdict { decision: Decision; reason: string; remainingMicroUsd: bigint }
+export type RejectionReasonCode = 'NONE' | 'ENS_UNAVAILABLE_OR_INVALID' | 'INVALID_INPUT' | 'PRICE_STALE' | 'DUPLICATE_OR_LATCHED_INTENT' | 'PROTOCOL_NOT_ALLOWLISTED' | 'SLIPPAGE_EXCEEDS_POLICY' | 'X402_TERMS_VIOLATION' | 'EXCEEDS_HARD_CEILING' | 'EXCEEDS_DAILY_BUDGET' | 'NO_ROUTE' | 'LOCK_HELD' | 'ENS_EPOCH_CHANGED' | 'CALLDATA_MISMATCH';
+export interface Verdict { decision: Decision; reason: RejectionReasonCode; remainingMicroUsd: bigint }
 const protocols = new Set<string>(['uniswap-trading-api','bonzo-testnet','saucerswap-v2','hedera-x402-feed']);
 
 /** Missing or malformed ENS records never fall back to permissive defaults. */
@@ -37,11 +38,11 @@ export function parsePolicy(records: Record<string, string | undefined>): Policy
 
 /** Pure evaluation; caller must reserve budget atomically before execution. */
 export function evaluate(policy: Policy | null, intent: Intent, committedAndReserved: bigint, priceAgeSec: number, duplicate: boolean): Verdict {
-  const reject = (reason: string, remainingMicroUsd = 0n): Verdict => ({decision:'FAIL_CLOSED_REJECT',reason,remainingMicroUsd});
+  const reject = (reason: RejectionReasonCode, remainingMicroUsd = 0n): Verdict => ({decision:'FAIL_CLOSED_REJECT',reason,remainingMicroUsd});
   if (!policy || typeof policy !== 'object' || policy.killSwitch !== false || typeof policy.maxTradeMicroUsd !== 'bigint' || policy.maxTradeMicroUsd <= 0n || typeof policy.approvalCeilingMicroUsd !== 'bigint' || policy.approvalCeilingMicroUsd < policy.maxTradeMicroUsd || typeof policy.dailyBudgetMicroUsd !== 'bigint' || policy.dailyBudgetMicroUsd <= 0n || typeof policy.maxX402FeeMicroUsd !== 'bigint' || policy.maxX402FeeMicroUsd <= 0n || !Number.isInteger(policy.maxSlippageBps) || policy.maxSlippageBps < 1 || policy.maxSlippageBps > 500 || !Number.isInteger(policy.priceMaxAgeSec) || policy.priceMaxAgeSec < 5 || policy.priceMaxAgeSec > 300 || !Array.isArray(policy.allowedProtocols) || !policy.allowedProtocols.length || Array.from(policy.allowedProtocols).some(x => typeof x !== 'string' || !protocols.has(x)) || new Set(policy.allowedProtocols).size !== policy.allowedProtocols.length) return reject('ENS_UNAVAILABLE_OR_INVALID');
   if (!intent || typeof intent !== 'object' || typeof intent.id !== 'string' || !intent.id.trim() || typeof intent.protocol !== 'string' || !protocols.has(intent.protocol) || typeof intent.notionalMicroUsd !== 'bigint' || intent.notionalMicroUsd <= 0n || typeof committedAndReserved !== 'bigint' || committedAndReserved < 0n || !Number.isInteger(intent.slippageBps) || intent.slippageBps < 0 || typeof duplicate !== 'boolean') return reject('INVALID_INPUT');
   const remaining = committedAndReserved < policy.dailyBudgetMicroUsd ? policy.dailyBudgetMicroUsd - committedAndReserved : 0n;
-  const rejectWithRemaining = (reason: string): Verdict => reject(reason, remaining);
+  const rejectWithRemaining = (reason: RejectionReasonCode): Verdict => reject(reason, remaining);
   if (typeof intent.isDataPurchase !== 'boolean' || intent.isDataPurchase !== (intent.protocol === 'hedera-x402-feed')) return rejectWithRemaining('INVALID_INPUT');
   if (!Number.isFinite(priceAgeSec) || priceAgeSec < 0 || priceAgeSec > policy.priceMaxAgeSec) return rejectWithRemaining('PRICE_STALE');
   if (duplicate) return rejectWithRemaining('DUPLICATE_OR_LATCHED_INTENT');
@@ -53,10 +54,27 @@ export function evaluate(policy: Policy | null, intent: Intent, committedAndRese
   return {decision: intent.notionalMicroUsd > policy.maxTradeMicroUsd ? 'ESCALATE_HUMAN_APPROVAL' : 'AUTONOMOUS_EXECUTE', reason:'NONE',remainingMicroUsd:remaining};
 }
 
-export type State = 'PROPOSED' | 'AWAITING_HUMAN' | 'RESERVED' | 'REJECTED' | 'EXECUTED' | 'EXECUTION_FAILED' | 'INDETERMINATE_LATCHED';
-const transitions: Record<State, readonly State[]> = {PROPOSED:['REJECTED','AWAITING_HUMAN','RESERVED'],AWAITING_HUMAN:['REJECTED','RESERVED'],RESERVED:['EXECUTED','EXECUTION_FAILED','INDETERMINATE_LATCHED'],REJECTED:[],EXECUTED:[],EXECUTION_FAILED:[],INDETERMINATE_LATCHED:[]};
-export function transition(from: State, to: State): State {
+export type State = 'PROPOSED' | 'AWAITING_HUMAN' | 'RESERVED' | 'SIGNED' | 'SUBMITTED' | 'REJECTED' | 'EXECUTED' | 'EXECUTION_FAILED' | 'INDETERMINATE_LATCHED';
+export type Evidence = { kind: 'RECEIPT_SUCCESS' | 'RECEIPT_REVERT' | 'DEFINITIVE_NOT_SENT'; ref: string };
+export interface TransitionContext { verdict?: Decision; approved?: boolean; evidence?: Evidence }
+
+/** Checks lifecycle shape only. Callers must authenticate approval and verify evidence. */
+export function transition(from: State, to: State, ctx: TransitionContext = {}): State {
   if (typeof from !== 'string' || typeof to !== 'string') throw new Error('Invalid transition: states must be strings');
-  if (!Object.hasOwn(transitions, from) || !transitions[from].includes(to)) throw new Error(`Invalid transition: ${from} -> ${to}`);
+  const evidence = ctx?.evidence;
+  const hasEvidence = (kind: Evidence['kind']) => evidence?.kind === kind && typeof evidence.ref === 'string' && evidence.ref.trim().length > 0;
+  const valid =
+    (from === 'PROPOSED' && to === 'REJECTED' && ctx.verdict === 'FAIL_CLOSED_REJECT') ||
+    (from === 'PROPOSED' && to === 'AWAITING_HUMAN' && ctx.verdict === 'ESCALATE_HUMAN_APPROVAL') ||
+    (from === 'PROPOSED' && to === 'RESERVED' && ctx.verdict === 'AUTONOMOUS_EXECUTE') ||
+    (from === 'AWAITING_HUMAN' && to === 'REJECTED') ||
+    (from === 'AWAITING_HUMAN' && to === 'RESERVED' && ctx.approved === true) ||
+    (from === 'RESERVED' && to === 'SIGNED') ||
+    (from === 'SIGNED' && to === 'SUBMITTED') ||
+    ((from === 'SIGNED' || from === 'SUBMITTED') && to === 'INDETERMINATE_LATCHED') ||
+    (from === 'SUBMITTED' && to === 'EXECUTED' && hasEvidence('RECEIPT_SUCCESS')) ||
+    ((from === 'RESERVED' || from === 'SIGNED') && to === 'EXECUTION_FAILED' && hasEvidence('DEFINITIVE_NOT_SENT')) ||
+    (from === 'SUBMITTED' && to === 'EXECUTION_FAILED' && hasEvidence('RECEIPT_REVERT'));
+  if (!valid) throw new Error(`Invalid transition: ${from} -> ${to}`);
   return to;
 }
