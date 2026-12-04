@@ -56,6 +56,7 @@ export function evaluate(policy: Policy | null, intent: Intent, committedAndRese
 export type State = 'PROPOSED' | 'AWAITING_HUMAN' | 'RESERVED' | 'REJECTED' | 'EXECUTED' | 'EXECUTION_FAILED' | 'INDETERMINATE_LATCHED';
 const transitions: Record<State, readonly State[]> = {PROPOSED:['REJECTED','AWAITING_HUMAN','RESERVED'],AWAITING_HUMAN:['REJECTED','RESERVED'],RESERVED:['EXECUTED','EXECUTION_FAILED','INDETERMINATE_LATCHED'],REJECTED:[],EXECUTED:[],EXECUTION_FAILED:[],INDETERMINATE_LATCHED:[]};
 export function transition(from: State, to: State): State {
+  if (typeof from !== 'string' || typeof to !== 'string') throw new Error('Invalid transition: states must be strings');
   if (!Object.hasOwn(transitions, from) || !transitions[from].includes(to)) throw new Error(`Invalid transition: ${from} -> ${to}`);
   return to;
 }

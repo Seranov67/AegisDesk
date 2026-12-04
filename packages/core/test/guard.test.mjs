@@ -37,3 +37,5 @@ test('x402 mismatched flag is rejected even below the fee cap',()=>assert.equal(
 test('invalid state cannot access object prototype transitions',()=>{for(const value of ['toString','constructor','__proto__']) assert.throws(()=>transition(value,'RESERVED'),/^Error: Invalid transition:/)});
 test('malformed purchase is rejected even with stale price',()=>assert.equal(evaluate(p,{...intent,protocol:'hedera-x402-feed',isDataPurchase:false},0n,1000,false).reason,'INVALID_INPUT'));
 test('inherited ENS records are rejected',()=>assert.equal(parsePolicy(Object.create(records)),null));
+
+test('state transitions reject non-string state values',()=>{assert.throws(()=>transition(['PROPOSED'],'RESERVED'));assert.throws(()=>transition('PROPOSED',['RESERVED']));assert.throws(()=>transition(Object.create(null),'RESERVED'),/states must be strings/);assert.throws(()=>transition('PROPOSED',Symbol()),/states must be strings/)});
