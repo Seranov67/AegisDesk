@@ -12,7 +12,7 @@ test('adapter sends matching cluster keys and exact integer strings', async () =
   });
   assert.equal(await ledger.reserve(request), 'RESERVED');
   assert.ok(received.keys.every(key => key.startsWith('aegis:{desk}:')));
-  assert.deepEqual(received.args, ['a'.repeat(64), '5', '10']);
+  assert.deepEqual(received.args, ['a'.repeat(64), '5', '10', '2026-12-04', String(Math.floor(Date.parse('2026-12-04T00:00:00Z') / 86400000))]);
 });
 
 test('adapter rejects unexpected response and malformed keys', async () => {

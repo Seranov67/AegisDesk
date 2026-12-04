@@ -1,6 +1,7 @@
 import { evaluate, transition, type Intent, type Policy, type RejectionReasonCode, type Verdict } from './index.js';
 import { fingerprintIntent, type FingerprintIntent } from './fingerprint.js';
 import { MAX_LEDGER_MICRO_USD, isLedgerId, reserveOutcomeToReason, type BudgetLedger } from './ledger.js';
+import { parseCanonicalIsoMs } from './iso-time.js';
 
 /** Economic fields (checked by `evaluate`) plus every field bound into the fingerprint. */
 export interface ExecutionIntent extends Intent, Omit<FingerprintIntent, keyof Intent> {}
@@ -23,12 +24,7 @@ export type ProposeResult =
 
 export type SignCheck = { ok: true; fingerprint: string } | { ok: false; reason: RejectionReasonCode };
 
-const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
-const parseTime = (v: unknown): number | null => {
-  if (typeof v !== 'string' || !ISO.test(v)) return null;
-  const t = Date.parse(v);
-  return Number.isFinite(t) && new Date(t).toISOString().replace('.000Z', 'Z') === v ? t : null;
-};
+const parseTime = parseCanonicalIsoMs;
 
 type Bound = { ok: true; fingerprint: string; nowMs: number; windowKey: string } | { ok: false; reason: RejectionReasonCode };
 const fail = (reason: RejectionReasonCode): { ok: false; reason: RejectionReasonCode } => ({ ok: false, reason });
@@ -97,13 +93,22 @@ export async function proposeIntent(deps: PipelineDeps, policy: Policy | null, i
 
 /** AWAITING_HUMAN → RESERVED. Re-evaluates against current state; the approval must match this exact fingerprint. */
 export async function approveIntent(deps: PipelineDeps, policy: Policy | null, intent: ExecutionIntent, approval: Approval, priceAgeSec: number): Promise<ProposeResult> {
-  const d = await decide(deps, policy, intent, priceAgeSec);
+  // Hold immutable snapshots across verifier and ledger awaits; the caller retains its objects.
+  const snapshotIntent = Object.freeze({ ...intent });
+  const snapshotApproval = Object.freeze({ ...approval });
+  const snapshotPolicy = policy && Array.isArray(policy.allowedNetworks) && Array.isArray(policy.allowedProtocols) ? Object.freeze({ ...policy, allowedNetworks: Object.freeze([...policy.allowedNetworks]), allowedProtocols: Object.freeze([...policy.allowedProtocols]) }) : null;
+  const d = await decide(deps, snapshotPolicy, snapshotIntent, priceAgeSec);
   if (!d.ok) return { state: 'REJECTED', reason: d.reason };
   if (d.verdict.decision === 'FAIL_CLOSED_REJECT') return { state: 'REJECTED', reason: d.verdict.reason, fingerprint: d.fingerprint };
   if (d.verdict.decision !== 'ESCALATE_HUMAN_APPROVAL') return { state: 'REJECTED', reason: 'INVALID_INPUT', fingerprint: d.fingerprint };
-  if (!await approvalOk(deps, policy as Policy, approval, intent, d.fingerprint, d.nowMs)) return { state: 'REJECTED', reason: 'APPROVAL_INVALID', fingerprint: d.fingerprint };
+  if (!await approvalOk(deps, snapshotPolicy as Policy, snapshotApproval, snapshotIntent, d.fingerprint, d.nowMs)) return { state: 'REJECTED', reason: 'APPROVAL_INVALID', fingerprint: d.fingerprint };
+  // Advisory recheck only; the store must enforce expiry atomically with reserve.
+  const current = deps.now()?.getTime();
+  const intentExpiry = parseTime(snapshotIntent.expiresAt), approvalExpiry = parseTime(snapshotApproval.expiresAt);
+  if (!Number.isFinite(current) || intentExpiry === null || intentExpiry <= current || new Date(current).toISOString().slice(0, 10) !== d.windowKey) return { state: 'REJECTED', reason: 'INTENT_EXPIRED', fingerprint: d.fingerprint };
+  if (approvalExpiry === null || approvalExpiry <= current) return { state: 'REJECTED', reason: 'APPROVAL_INVALID', fingerprint: d.fingerprint };
   transition('AWAITING_HUMAN', 'RESERVED', { approved: true });
-  return reserveHold(deps, policy as Policy, intent, d.fingerprint, d.windowKey);
+  return reserveHold(deps, snapshotPolicy as Policy, snapshotIntent, d.fingerprint, d.windowKey);
 }
 
 /**
@@ -140,9 +145,29 @@ export async function assertSignable(deps: PipelineDeps, policy: Policy | null, 
  * and reconcile the intent manually (it may already be SIGNING).
  */
 export async function claimForSigning(deps: PipelineDeps, policy: Policy | null, intent: ExecutionIntent, approval: Approval | undefined, priceAgeSec: number, claimantId: string): Promise<SignCheck> {
-  const pre = await assertSignable(deps, policy, intent, approval, priceAgeSec);
+  // Snapshot caller-owned fields before awaiting external verifier or ledger calls.
+  const claimIntent = Object.freeze({ ...intent });
+  const claimApproval = approval ? Object.freeze({ ...approval }) : undefined;
+  const pre = await assertSignable(deps, policy, claimIntent, claimApproval, priceAgeSec);
   if (!pre.ok) return pre;
-  const outcome = await deps.ledger.claimSign(intent.treasuryId, intent.id, pre.fingerprint, claimantId);
-  if (outcome === 'CLAIMED') return pre;
+  // This is still advisory: only a store-authoritative, fenced signer can close
+  // the race between this check, the claim and the actual signature.
+  const stillFresh = (): boolean => {
+    const nowMs = deps.now()?.getTime();
+    const intentExpiry = parseTime(claimIntent.expiresAt);
+    if (!Number.isFinite(nowMs) || intentExpiry === null || intentExpiry <= nowMs) return false;
+    if (claimIntent.notionalMicroUsd > (policy as Policy).maxTradeMicroUsd) {
+      const approvalExpiry = parseTime(claimApproval?.expiresAt);
+      if (approvalExpiry === null || approvalExpiry <= nowMs) return false;
+    }
+    return true;
+  };
+  if (!stillFresh()) return fail('INTENT_EXPIRED');
+  const outcome = await deps.ledger.claimSign(claimIntent.treasuryId, claimIntent.id, pre.fingerprint, claimantId);
+  if (outcome === 'CLAIMED') {
+    // Do not release an uncertain claim. Keep its hold and stop the treasury.
+    if (!stillFresh()) { await deps.ledger.latch(claimIntent.treasuryId); return fail('INTENT_EXPIRED'); }
+    return pre;
+  }
   return fail(outcome === 'FINGERPRINT_MISMATCH' ? 'CALLDATA_MISMATCH' : outcome === 'NOT_FOUND' ? 'INVALID_INPUT' : 'DUPLICATE_OR_LATCHED_INTENT');
 }

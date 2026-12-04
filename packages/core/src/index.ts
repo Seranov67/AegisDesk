@@ -1,3 +1,5 @@
+import { MAX_LEDGER_MICRO_USD } from './ledger.js';
+
 export type ProtocolId = 'uniswap-trading-api' | 'bonzo-testnet' | 'saucerswap-v2' | 'hedera-x402-feed';
 export interface Policy {
   killSwitch: boolean;
@@ -29,7 +31,7 @@ const protocols = new Set<string>(['uniswap-trading-api','bonzo-testnet','saucer
 /** Missing or malformed ENS records never fall back to permissive defaults. */
 export function parsePolicy(records: Record<string, string | undefined>): Policy | null {
   const get = (key: string) => { const fullKey = `aegis.policy.${key}`; const value = records && Object.hasOwn(records, fullKey) ? records[fullKey] : undefined; return typeof value === 'string' ? value : undefined; };
-  const positive = (value: string | undefined): bigint | null => value && /^[1-9][0-9]{0,29}$/.test(value) ? BigInt(value) : null;
+  const positive = (value: string | undefined): bigint | null => value && /^[1-9][0-9]{0,29}$/.test(value) && BigInt(value) <= MAX_LEDGER_MICRO_USD ? BigInt(value) : null;
   const maxTradeMicroUsd = positive(get('maxTradeMicroUsd'));
   const approvalCeilingMicroUsd = positive(get('approvalCeilingMicroUsd'));
   const dailyBudgetMicroUsd = positive(get('dailyBudgetMicroUsd'));
@@ -50,7 +52,7 @@ export function parsePolicy(records: Record<string, string | undefined>): Policy
 /** Pure evaluation; caller must reserve budget atomically before execution. */
 export function evaluate(policy: Policy | null, intent: Intent, committedAndReserved: bigint, priceAgeSec: number, duplicate: boolean): Verdict {
   const reject = (reason: RejectionReasonCode, remainingMicroUsd = 0n): Verdict => ({decision:'FAIL_CLOSED_REJECT',reason,remainingMicroUsd});
-  if (!policy || typeof policy !== 'object' || policy.killSwitch !== false || typeof policy.maxTradeMicroUsd !== 'bigint' || policy.maxTradeMicroUsd <= 0n || typeof policy.approvalCeilingMicroUsd !== 'bigint' || policy.approvalCeilingMicroUsd < policy.maxTradeMicroUsd || typeof policy.dailyBudgetMicroUsd !== 'bigint' || policy.dailyBudgetMicroUsd <= 0n || typeof policy.maxX402FeeMicroUsd !== 'bigint' || policy.maxX402FeeMicroUsd <= 0n || !Number.isInteger(policy.maxSlippageBps) || policy.maxSlippageBps < 1 || policy.maxSlippageBps > 500 || !Number.isInteger(policy.priceMaxAgeSec) || policy.priceMaxAgeSec < 5 || policy.priceMaxAgeSec > 300 || !Array.isArray(policy.allowedProtocols) || !policy.allowedProtocols.length || Array.from(policy.allowedProtocols).some(x => typeof x !== 'string' || !protocols.has(x)) || new Set(policy.allowedProtocols).size !== policy.allowedProtocols.length) return reject('ENS_UNAVAILABLE_OR_INVALID');
+  if (!policy || typeof policy !== 'object' || policy.killSwitch !== false || typeof policy.maxTradeMicroUsd !== 'bigint' || policy.maxTradeMicroUsd <= 0n || policy.maxTradeMicroUsd > MAX_LEDGER_MICRO_USD || typeof policy.approvalCeilingMicroUsd !== 'bigint' || policy.approvalCeilingMicroUsd < policy.maxTradeMicroUsd || policy.approvalCeilingMicroUsd > MAX_LEDGER_MICRO_USD || typeof policy.dailyBudgetMicroUsd !== 'bigint' || policy.dailyBudgetMicroUsd <= 0n || policy.dailyBudgetMicroUsd > MAX_LEDGER_MICRO_USD || typeof policy.maxX402FeeMicroUsd !== 'bigint' || policy.maxX402FeeMicroUsd <= 0n || policy.maxX402FeeMicroUsd > MAX_LEDGER_MICRO_USD || !Number.isInteger(policy.maxSlippageBps) || policy.maxSlippageBps < 1 || policy.maxSlippageBps > 500 || !Number.isInteger(policy.priceMaxAgeSec) || policy.priceMaxAgeSec < 5 || policy.priceMaxAgeSec > 300 || !Array.isArray(policy.allowedProtocols) || !policy.allowedProtocols.length || Array.from(policy.allowedProtocols).some(x => typeof x !== 'string' || !protocols.has(x)) || new Set(policy.allowedProtocols).size !== policy.allowedProtocols.length || typeof policy.policyVersion !== 'string' || !policy.policyVersion || policy.policyVersion.length > 80 || !Array.isArray(policy.allowedNetworks) || !policy.allowedNetworks.length || policy.allowedNetworks.some(x => typeof x !== 'string' || !x || x.length > 64) || new Set(policy.allowedNetworks).size !== policy.allowedNetworks.length || !Number.isInteger(policy.maxIntentTtlSec) || policy.maxIntentTtlSec < 1 || policy.maxIntentTtlSec > 3600 || !Number.isInteger(policy.approvalMaxAgeSec) || policy.approvalMaxAgeSec < 1 || policy.approvalMaxAgeSec > 3600) return reject('ENS_UNAVAILABLE_OR_INVALID');
   if (!intent || typeof intent !== 'object' || typeof intent.id !== 'string' || !intent.id.trim() || typeof intent.protocol !== 'string' || !protocols.has(intent.protocol) || typeof intent.notionalMicroUsd !== 'bigint' || intent.notionalMicroUsd <= 0n || typeof committedAndReserved !== 'bigint' || committedAndReserved < 0n || !Number.isInteger(intent.slippageBps) || intent.slippageBps < 0 || typeof duplicate !== 'boolean') return reject('INVALID_INPUT');
   const remaining = committedAndReserved < policy.dailyBudgetMicroUsd ? policy.dailyBudgetMicroUsd - committedAndReserved : 0n;
   const rejectWithRemaining = (reason: RejectionReasonCode): Verdict => reject(reason, remaining);
@@ -92,3 +94,9 @@ export function transition(from: State, to: State, ctx: TransitionContext = {}):
 export * from './ledger.js';
 export * from './fingerprint.js';
 export * from './pipeline.js';
+
+export * from './approval-digest.js';
+
+export * from './iso-time.js';
+
+export * from './p256-verifier.js';

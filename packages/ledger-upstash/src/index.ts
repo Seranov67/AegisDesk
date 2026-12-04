@@ -16,12 +16,17 @@ export interface RedisLike {
  * Unresolved holds (`pending`) count regardless of age; only confirm/release remove them.
  */
 export const RESERVE_LUA = `
+if #KEYS ~= 4 or #ARGV ~= 5 then return 'INVALID_ARGUMENT' end
 if redis.call('EXISTS', KEYS[4]) == 1 then return 'LATCHED' end
 local fp = redis.call('HGET', KEYS[1], 'fp')
 if fp then
   if fp == ARGV[1] then return 'DUPLICATE_SAME' end
   return 'FINGERPRINT_CONFLICT'
 end
+if redis.call('EXISTS', KEYS[1]) == 1 then return redis.error_reply('LEDGER_CORRUPT') end
+-- ARGV[4] is the claimed UTC day, ARGV[5] its day number; both must match store time and the spent key.
+local t = redis.call('TIME')
+if tonumber(ARGV[5]) ~= math.floor(tonumber(t[1]) / 86400) or string.sub(KEYS[2], -10) ~= ARGV[4] then return 'WINDOW_MISMATCH' end
 local spentRaw = redis.call('GET', KEYS[2]) or '0'
 local pendingRaw = redis.call('GET', KEYS[3]) or '0'
 local canonical = function(v) return v == '0' or (type(v) == 'string' and string.match(v, '^[1-9][0-9]*$') ~= nil) end
@@ -35,12 +40,16 @@ redis.call('INCRBY', KEYS[3], ARGV[2])
 return 'RESERVED'
 `;
 
-/** KEYS: 1=intent, 2=confirmed spend (window), 3=pending, 4=latch. ARGV: 1=actual. */
+/** KEYS: 1=intent, 2=confirmed spend (window), 3=pending, 4=latch. ARGV: 1=actual, 2=day, 3=day number. */
 export const CONFIRM_LUA = `
-local h = redis.call('HMGET', KEYS[1], 'amt', 'st', 'act', 'window')
+if #KEYS ~= 4 or #ARGV ~= 4 then return 'INVALID_ARGUMENT' end
+if not ARGV[4] or #ARGV[4] ~= 64 or not string.match(ARGV[4], '^[0-9a-f]+$') then return redis.error_reply('INVALID_CONFIRM_REQUEST') end
+local h = redis.call('HMGET', KEYS[1], 'amt', 'st', 'act', 'receiptDigest')
 if not h[1] then return 'NOT_FOUND' end
 if h[2] == 'C' then
-  if h[3] == ARGV[1] and h[4] == ARGV[2] then return 'ALREADY_CONFIRMED' end
+  -- Spend was already attributed to the authoritative day of the first settlement; only the
+  -- actual amount identifies a replay. A different amount is conflicting evidence.
+  if h[3] == ARGV[1] and h[4] == ARGV[4] then return 'ALREADY_CONFIRMED' end
   redis.call('SET', KEYS[4], '1'); return 'INVALID_STATE'
 end
 if h[2] == 'X' or h[2] == 'R' then redis.call('SET', KEYS[4], '1'); return 'INVALID_STATE' end
@@ -52,10 +61,13 @@ local pend = tonumber(pendingRaw)
 local spent = tonumber(spentRaw)
 local hold = tonumber(h[1])
 if h[2] ~= 'S' or not pend or not spent or not hold or hold <= 0 or pend < hold or spent < 0 or pend ~= math.floor(pend) or spent ~= math.floor(spent) or hold ~= math.floor(hold) or pend > 1000000000000 or spent > 1000000000000 or hold > 1000000000000 then return redis.error_reply('LEDGER_CORRUPT') end
+-- Spend is attributed to the store-authoritative current UTC day, never a caller-chosen one.
+local t = redis.call('TIME')
+if tonumber(ARGV[3]) ~= math.floor(tonumber(t[1]) / 86400) or string.sub(KEYS[2], -10) ~= ARGV[2] then return 'WINDOW_MISMATCH' end
 redis.call('DECRBY', KEYS[3], h[1])
 redis.call('INCRBY', KEYS[2], ARGV[1])
 redis.call('EXPIRE', KEYS[2], 172800)
-redis.call('HSET', KEYS[1], 'st', 'C', 'act', ARGV[1], 'window', ARGV[2])
+redis.call('HSET', KEYS[1], 'st', 'C', 'act', ARGV[1], 'window', ARGV[2], 'receiptDigest', ARGV[4])
 if tonumber(ARGV[1]) > tonumber(h[1]) then redis.call('SET', KEYS[4], '1'); return 'CONFIRMED_OVERRUN' end
 return 'CONFIRMED'
 `;
@@ -66,12 +78,14 @@ local h = redis.call('HMGET', KEYS[1], 'amt', 'st')
 if not h[1] then return 'NOT_FOUND' end
 if h[2] == 'X' then return 'ALREADY_RELEASED' end
 if h[2] == 'C' then redis.call('SET', KEYS[3], '1'); return 'INVALID_STATE' end
+-- A claimed signer may still broadcast; reconciliation is not implemented.
+if h[2] == 'S' then return 'INVALID_STATE' end
 local pendingRaw = redis.call('GET', KEYS[2]) or ''
 local canonical = function(v) return v == '0' or (type(v) == 'string' and string.match(v, '^[1-9][0-9]*$') ~= nil) end
 if not canonical(pendingRaw) or not canonical(h[1]) then return redis.error_reply('LEDGER_CORRUPT') end
 local pend = tonumber(pendingRaw)
 local hold = tonumber(h[1])
-if (h[2] ~= 'R' and h[2] ~= 'S') or not pend or not hold or hold <= 0 or pend < hold or pend ~= math.floor(pend) or hold ~= math.floor(hold) or pend > 1000000000000 or hold > 1000000000000 then return redis.error_reply('LEDGER_CORRUPT') end
+if h[2] ~= 'R' or not pend or not hold or hold <= 0 or pend < hold or pend ~= math.floor(pend) or hold ~= math.floor(hold) or pend > 1000000000000 or hold > 1000000000000 then return redis.error_reply('LEDGER_CORRUPT') end
 redis.call('DECRBY', KEYS[2], h[1])
 redis.call('HSET', KEYS[1], 'st', 'X')
 return 'RELEASED'
@@ -92,12 +106,13 @@ return 'CLAIMED'
 /** KEYS: 1=intent. Read-only. */
 export const HOLD_LUA = `return redis.call('HMGET', KEYS[1], 'fp', 'amt', 'st')`;
 
-const RESERVE_OUT = new Set<string>(['RESERVED', 'DUPLICATE_SAME', 'FINGERPRINT_CONFLICT', 'EXCEEDS_BUDGET', 'LATCHED']);
+const RESERVE_OUT = new Set<string>(['RESERVED', 'DUPLICATE_SAME', 'FINGERPRINT_CONFLICT', 'EXCEEDS_BUDGET', 'LATCHED', 'WINDOW_MISMATCH']);
 const CLAIM_OUT = new Set<string>(['CLAIMED', 'ALREADY_CLAIMED', 'NOT_RESERVED', 'FINGERPRINT_MISMATCH', 'NOT_FOUND', 'LATCHED']);
-const SETTLE_OUT = new Set<string>(['CONFIRMED', 'CONFIRMED_OVERRUN', 'ALREADY_CONFIRMED', 'RELEASED', 'ALREADY_RELEASED', 'NOT_FOUND', 'INVALID_STATE']);
+const SETTLE_OUT = new Set<string>(['CONFIRMED', 'CONFIRMED_OVERRUN', 'ALREADY_CONFIRMED', 'RELEASED', 'ALREADY_RELEASED', 'NOT_FOUND', 'INVALID_STATE', 'WINDOW_MISMATCH']);
 // {treasury} hash tag keeps all keys of one treasury in the same cluster slot.
 const k = (t: string, rest: string) => `aegis:{${t}}:${rest}`;
 const big = (v: unknown) => (v === null || v === undefined ? 0n : BigInt(String(v)));
+const dayNum = (windowKey: string) => String(Math.floor(Date.parse(`${windowKey}T00:00:00Z`) / 86400000));
 
 export function createUpstashLedger(redis: RedisLike): BudgetLedger {
   // Unexpected reply (never assume success) => throw; callers treat a throw as refusal and keep any hold.
@@ -112,7 +127,7 @@ export function createUpstashLedger(redis: RedisLike): BudgetLedger {
       const t = req.treasuryId;
       return run(RESERVE_LUA,
         [k(t, `intent:${req.intentId}`), k(t, `spent:${req.windowKey}`), k(t, 'pending'), k(t, 'latch')],
-        [req.fingerprint, req.amountMicroUsd.toString(), req.limitMicroUsd.toString()], RESERVE_OUT);
+        [req.fingerprint, req.amountMicroUsd.toString(), req.limitMicroUsd.toString(), req.windowKey, dayNum(req.windowKey)], RESERVE_OUT);
     },
     async claimSign(treasuryId, intentId, fingerprint, claimantId): Promise<ClaimOutcome> {
       assertValidIds(treasuryId, intentId);
@@ -124,7 +139,7 @@ export function createUpstashLedger(redis: RedisLike): BudgetLedger {
       const t = req.treasuryId;
       return run(CONFIRM_LUA,
         [k(t, `intent:${req.intentId}`), k(t, `spent:${req.windowKey}`), k(t, 'pending'), k(t, 'latch')],
-        [req.actualMicroUsd.toString(), req.windowKey], SETTLE_OUT);
+        [req.actualMicroUsd.toString(), req.windowKey, dayNum(req.windowKey), req.receiptDigest], SETTLE_OUT);
     },
     release(treasuryId, intentId): Promise<SettleOutcome> {
       assertValidIds(treasuryId, intentId);

@@ -5,7 +5,7 @@ const records = {'aegis.policy.killSwitch':'false','aegis.policy.maxTradeMicroUs
 const policy = parsePolicy(records);
 const NOW = new Date('2026-12-04T12:00:00Z'), T = 'desk';
 const intent = (o={}) => ({id:'i1',protocol:'bonzo-testnet',notionalMicroUsd:10_000_000n,slippageBps:50,isDataPurchase:false,treasuryId:T,network:'hedera:testnet',action:'supply',assetIn:'HBAR',assetOut:'aHBAR',recipient:'0.0.123',amountAtomic:100n,feeCapAtomic:1n,feeCapMicroUsd:0n,expiresAt:'2026-12-04T12:03:00Z',policyVersion:'v1',...o});
-const mk = (verify = async()=>true, now = NOW) => ({ledger:createMemoryLedger(),approvals:{verify},now:()=>now});
+const mk = (verify = async()=>true, now = NOW) => ({ledger:createMemoryLedger(()=>NOW),approvals:{verify},now:()=>now});
 const approval = async (i,o={}) => ({intentId:i.id,fingerprint:await fingerprintIntent(i),approverId:'ops',approvedAt:'2026-12-04T11:59:00Z',expiresAt:'2026-12-04T12:10:00Z',proof:'sig',...o});
 const BIG = {notionalMicroUsd:30_000_000n,amountAtomic:300n};
 
@@ -55,7 +55,7 @@ test('assertSignable: no hold, changed calldata terms, wrong amount',async()=>{
 test('assertSignable: settled, released or latched holds are not signable',async()=>{
   const i=intent();
   let d=mk();await proposeIntent(d,policy,i,5);await d.ledger.release(T,'i1');assert.equal((await assertSignable(d,policy,i,undefined,5)).reason,'DUPLICATE_OR_LATCHED_INTENT');
-  d=mk();await proposeIntent(d,policy,i,5);await d.ledger.confirm({treasuryId:T,intentId:'i1',actualMicroUsd:1n,windowKey:'2026-12-04'});assert.equal((await assertSignable(d,policy,i,undefined,5)).ok,false);
+  d=mk();await proposeIntent(d,policy,i,5);await d.ledger.confirm({treasuryId:T,intentId:'i1',actualMicroUsd:1n,receiptDigest:'a'.repeat(64),windowKey:'2026-12-04'});assert.equal((await assertSignable(d,policy,i,undefined,5)).ok,false);
   d=mk();await proposeIntent(d,policy,i,5);await d.ledger.latch(T);assert.equal((await assertSignable(d,policy,i,undefined,5)).reason,'DUPLICATE_OR_LATCHED_INTENT');
 });
 test('assertSignable: expiry, stale quote, policy change, kill switch',async()=>{
@@ -123,5 +123,50 @@ test('fee cap is bound and reserved with notional; settlement within cap is not 
   assert.equal(await d.ledger.pending(T),11_000_000n);
   assert.equal((await assertSignable(d,policy,{...i,feeCapMicroUsd:500_000n},undefined,5)).reason,'CALLDATA_MISMATCH');
   assert.equal((await claimForSigning(d,policy,i,undefined,5,'worker')).ok,true);
-  assert.equal(await d.ledger.confirm({treasuryId:T,intentId:i.id,actualMicroUsd:10_500_000n,windowKey:'2026-12-04'}),'CONFIRMED');
+  assert.equal(await d.ledger.confirm({treasuryId:T,intentId:i.id,actualMicroUsd:10_500_000n,receiptDigest:'a'.repeat(64),windowKey:'2026-12-04'}),'CONFIRMED');
+});
+
+test('claim refuses expiry during approval verification and preserves reservation',async()=>{
+  let now=new Date('2026-12-04T12:00:00Z');
+  let advance=false;
+  const d={ledger:createMemoryLedger(()=>NOW),approvals:{verify:async()=>{if(advance) now=new Date('2026-12-04T12:00:02Z');return true}},now:()=>now};
+  const i=intent({...BIG,expiresAt:'2026-12-04T12:00:01Z'});
+  const a=await approval(i,{expiresAt:'2026-12-04T12:00:01Z'});
+  assert.equal((await approveIntent(d,policy,i,a,5)).state,'RESERVED');
+  advance=true;
+  assert.equal((await claimForSigning(d,policy,i,a,5,'w1')).ok,false);
+  assert.equal((await d.ledger.hold(T,i.id)).state,'RESERVED');
+});
+test('claim expiring during ledger call latches and keeps signing hold',async()=>{
+  let now=new Date('2026-12-04T12:00:00Z');
+  const d={...mk(),now:()=>now}; const i=intent({expiresAt:'2026-12-04T12:00:01Z'});
+  await proposeIntent(d,policy,i,5); const claim=d.ledger.claimSign;
+  d.ledger.claimSign=async (...args)=>{const result=await claim(...args);now=new Date('2026-12-04T12:00:02Z');return result};
+  assert.equal((await claimForSigning(d,policy,i,undefined,5,'w1')).ok,false);
+  assert.equal((await d.ledger.hold(T,i.id)).state,'SIGNING'); assert.equal(await d.ledger.isLatched(T),true);
+});
+
+test('claim refuses when approval alone expires during verification',async()=>{
+  let now=new Date('2026-12-04T12:00:00Z'), advance=false;
+  const d={ledger:createMemoryLedger(()=>NOW),approvals:{verify:async()=>{if(advance) now=new Date('2026-12-04T12:00:02Z');return true}},now:()=>now};
+  const i=intent(BIG), a=await approval(i,{expiresAt:'2026-12-04T12:00:01Z'});
+  assert.equal((await approveIntent(d,policy,i,a,5)).state,'RESERVED'); advance=true;
+  assert.equal((await claimForSigning(d,policy,i,a,5,'w1')).ok,false);
+  assert.equal((await d.ledger.hold(T,i.id)).state,'RESERVED');
+});
+
+test('approval reserve uses snapshot despite caller mutation during verification',async()=>{
+  const i=intent(BIG), a=await approval(i); let observed;
+  const d=mk(async value=>{ observed=value; i.notionalMicroUsd=1n; i.recipient='changed'; a.proof='changed'; return true; });
+  const r=await approveIntent(d,policy,i,a,5);
+  assert.equal(r.state,'RESERVED'); assert.equal(await d.ledger.pending(T),30_000_000n);
+  assert.equal(observed.proof,'sig'); assert.equal(Object.isFrozen(observed),true);
+});
+
+test('approval that expires during verification does not create a reserve',async()=>{
+  let now=new Date('2026-12-04T12:00:00Z');
+  const i=intent(BIG), a=await approval(i,{expiresAt:'2026-12-04T12:00:01Z'});
+  const d={ledger:createMemoryLedger(()=>NOW),now:()=>now,approvals:{verify:async()=>{now=new Date('2026-12-04T12:00:02Z');return true}}};
+  assert.equal((await approveIntent(d,policy,i,a,5)).reason,'APPROVAL_INVALID');
+  assert.equal(await d.ledger.pending(T),0n);
 });

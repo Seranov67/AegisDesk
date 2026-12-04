@@ -34,7 +34,7 @@ export async function runSmoke(redis, log = console.log) {
       assert.equal((await L.hold(t, 'i1')).state, 'SIGNING');
     });
     await step('concurrent confirm: one CONFIRMED, rest ALREADY_CONFIRMED; sums exact', async () => {
-      const c = { treasuryId: t, intentId: 'i1', actualMicroUsd: 8n, windowKey: day };
+      const c = { treasuryId: t, intentId: 'i1', actualMicroUsd:8n,receiptDigest:'a'.repeat(64),windowKey: day };
       const r = await Promise.all(Array.from({ length: 6 }, () => L.confirm(c)));
       assert.equal(r.filter(x => x === 'CONFIRMED').length, 1);
       assert.equal(r.filter(x => x === 'ALREADY_CONFIRMED').length, 5);
@@ -46,7 +46,7 @@ export async function runSmoke(redis, log = console.log) {
     await redis.del(`aegis:{${t}}:latch`);
     await step('confirm before claim latches without releasing hold', async () => {
       assert.equal(await L.reserve(req({ intentId: 'c3', amountMicroUsd: 1n })), 'RESERVED');
-      assert.equal(await L.confirm({ treasuryId: t, intentId: 'c3', actualMicroUsd: 1n, windowKey: day }), 'INVALID_STATE');
+      assert.equal(await L.confirm({ treasuryId: t, intentId: 'c3', actualMicroUsd:1n,receiptDigest:'a'.repeat(64),windowKey: day }), 'INVALID_STATE');
       assert.equal(await L.pending(t), 1n);
       assert.equal(await L.isLatched(t), true);
       await redis.del(`aegis:{${t}}:latch`);
@@ -61,18 +61,20 @@ export async function runSmoke(redis, log = console.log) {
       assert.equal(r.filter(x => x === 'EXCEEDS_BUDGET').length, 3);
       assert.equal(await L.pending(t), 90n);
     });
-    await step('release frees a hold once; window rollover keeps unresolved holds counting', async () => {
+    await step('release frees a hold once; a caller-chosen window is refused', async () => {
       assert.equal(await L.release(t, winnerId), 'RELEASED'); assert.equal(await L.release(t, winnerId), 'ALREADY_RELEASED');
       assert.equal(await L.pending(t), 80n);
-      assert.equal(await L.reserve(req({ intentId: 'last', windowKey: nextDay, amountMicroUsd: 21n })), 'EXCEEDS_BUDGET');
-      assert.equal(await L.reserve(req({ intentId: 'last', windowKey: nextDay, amountMicroUsd: 20n })), 'RESERVED');
+      // spent(day)=8 + pending=80: only amounts <= 12 fit the limit of 100.
+      assert.equal(await L.reserve(req({ intentId: 'last', windowKey: nextDay, amountMicroUsd: 21n })), 'WINDOW_MISMATCH');
+      assert.equal(await L.reserve(req({ intentId: 'last', amountMicroUsd: 13n })), 'EXCEEDS_BUDGET');
+      assert.equal(await L.reserve(req({ intentId: 'last', amountMicroUsd: 12n })), 'RESERVED');
     });
     await step('corrupt counter is refused without touching pending', async () => {
       assert.equal(await L.claimSign(t, heldId, fp('d'), 'worker'), 'CLAIMED');
       await redis.set(`aegis:{${t}}:spent:${day}`, '1.5');
       await assert.rejects(() => L.reserve(req({ intentId: 'c1' })));
-      await assert.rejects(() => L.confirm({ treasuryId: t, intentId: heldId, actualMicroUsd: 1n, windowKey: day }));
-      assert.equal(await L.pending(t), 100n);
+      await assert.rejects(() => L.confirm({ treasuryId: t, intentId: heldId, actualMicroUsd:1n,receiptDigest:'a'.repeat(64),windowKey: day }));
+      assert.equal(await L.pending(t), 92n);
     });
     await step('latch blocks reserve and claim', async () => {
       await L.latch(t);
