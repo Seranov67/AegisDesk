@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: aegisdesk-demo
+    runtime: node
+    plan: free
+    buildCommand: npx --yes pnpm@12.3.4 install --frozen-lockfile --prod=false && npx --yes pnpm@12.3.4 build
+    startCommand: node scripts/demo/hosted.mjs
+    healthCheckPath: /
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
